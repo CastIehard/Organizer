@@ -221,6 +221,31 @@ def test_auto_marks_unsupported_non_visual_file(tmp_path: Path) -> None:
     assert index.entries[0].status == "unsupported"
 
 
+def test_auto_processes_multiple_folders_sequentially(tmp_path: Path) -> None:
+    folder_a = tmp_path / "a"
+    folder_b = tmp_path / "b"
+    folder_a.mkdir()
+    folder_b.mkdir()
+    (folder_a / "notes-a.txt").write_text("a", encoding="utf-8")
+    (folder_b / "notes-b.txt").write_text("b", encoding="utf-8")
+    messages: list[str] = []
+
+    stats = run(
+        AppConfig(folder=folder_a, extra_folders=(folder_b,)),
+        config_path=tmp_path / "config.yaml",
+        ai_client=FakeAi([]),
+        print_func=messages.append,
+        show_progress=False,
+    )
+
+    assert stats.indexed == 2
+    assert stats.unsupported == 2
+    assert (folder_a / ".organizer-renamer-index.json").exists()
+    assert (folder_b / ".organizer-renamer-index.json").exists()
+    assert f"working on folder: {folder_a}" in messages
+    assert f"working on folder: {folder_b}" in messages
+
+
 def test_manual_mode_renames_unsupported_file(tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()

@@ -8,7 +8,7 @@ import re
 MANUAL_REQUIRED = "MANUAL_REQUIRED"
 STEM_PATTERN = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) - (.+)$")
 TITLE_PATTERN = re.compile(r"^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$")
-MAX_TITLE_LENGTH = 50
+MAX_TITLE_LENGTH = 100
 
 
 @dataclass(frozen=True)

@@ -42,6 +42,15 @@ class RunStats:
     skipped: int = 0
     errors: int = 0
 
+    def add(self, other: "RunStats") -> None:
+        self.indexed += other.indexed
+        self.renamed += other.renamed
+        self.manual_required += other.manual_required
+        self.unsupported += other.unsupported
+        self.conflicts += other.conflicts
+        self.skipped += other.skipped
+        self.errors += other.errors
+
 
 def run(
     config: AppConfig,
@@ -53,61 +62,101 @@ def run(
     open_preview_func: OpenPreviewFunc = open_with_system_viewer,
     show_progress: bool = True,
 ) -> RunStats:
-    if not config.folder.is_dir():
-        raise ValueError(f"Configured folder does not exist: {config.folder}")
+    status_func = _status_writer(print_func, show_progress)
+    stats = RunStats()
+    target_folders = config.target_folders
+    status_func(f"folders queued: {len(target_folders)}")
 
-    ensure_backup(config.folder)
+    ai = ai_client or LmStudioRenamer(
+        config.model,
+        config.prompt,
+        config.filename_format,
+        api_base_url=config.api_base_url,
+        temperature=config.temperature,
+        enable_thinking=config.enable_thinking,
+    )
 
-    index = IndexDocument.load(config.index_path, config.folder)
+    for folder in target_folders:
+        status_func(f"working on folder: {folder}")
+        folder_stats = _run_folder(
+            config,
+            folder,
+            config_path=config_path,
+            ai_client=ai,
+            input_func=input_func,
+            print_func=status_func,
+            open_preview_func=open_preview_func,
+            show_progress=show_progress,
+        )
+        stats.add(folder_stats)
+
+    return stats
+
+
+def _run_folder(
+    config: AppConfig,
+    folder: Path,
+    *,
+    config_path: Path,
+    ai_client: RenamerClient,
+    input_func: InputFunc,
+    print_func: PrintFunc,
+    open_preview_func: OpenPreviewFunc,
+    show_progress: bool,
+) -> RunStats:
+    if not folder.is_dir():
+        raise ValueError(f"Configured folder does not exist: {folder}")
+
+    ensure_backup(folder)
+
+    index_path = folder / config.index_name
+    index = IndexDocument.load(index_path, folder)
     scanned = scan_files(
-        config.folder,
-        index_path=config.index_path,
+        folder,
+        index_path=index_path,
         config_path=config_path,
-        exclude_paths=config.exclude_paths,
+        exclude_paths=config.exclude_paths_for(folder),
     )
     stats = RunStats(indexed=index.append_new_files(scanned))
-    index.save(config.index_path)
-    status_func = _status_writer(print_func, show_progress)
-    status_func(f"indexed new files: {stats.indexed}")
+    index.save(index_path)
+    print_func(f"indexed new files: {stats.indexed}")
 
     with tempfile.TemporaryDirectory(prefix="organizer-renamer-") as preview_dir:
         preview_root = Path(preview_dir)
         if config.mode == "manual":
             _run_manual(
                 config,
+                folder,
+                index_path,
                 index,
                 stats,
                 preview_root=preview_root,
                 input_func=input_func,
-                print_func=status_func,
+                print_func=print_func,
                 open_preview_func=open_preview_func,
                 show_progress=show_progress,
             )
         else:
             _run_auto(
                 config,
+                folder,
+                index_path,
                 index,
                 stats,
                 preview_root=preview_root,
-                ai_client=ai_client
-                or LmStudioRenamer(
-                    config.model,
-                    config.prompt,
-                    config.filename_format,
-                    api_base_url=config.api_base_url,
-                    temperature=config.temperature,
-                    enable_thinking=config.enable_thinking,
-                ),
-                print_func=status_func,
+                ai_client=ai_client,
+                print_func=print_func,
                 show_progress=show_progress,
             )
-        index.save(config.index_path)
+        index.save(index_path)
 
     return stats
 
 
 def _run_auto(
     config: AppConfig,
+    folder: Path,
+    index_path: Path,
     index: IndexDocument,
     stats: RunStats,
     *,
@@ -126,31 +175,31 @@ def _run_auto(
             continue
 
         print_func(f"working on file: {entry.current_path}")
-        path = config.folder / entry.current_path
+        path = folder / entry.current_path
         if not path.exists():
             _mark_error(entry, "Current file no longer exists.")
             stats.errors += 1
-            index.save(config.index_path)
+            index.save(index_path)
             print_func(f"error: {entry.current_path} current file no longer exists")
             continue
 
         path = _ensure_pdf_extension_for_extensionless_file(
-            config.folder,
+            folder,
             entry,
             stats,
             print_func=print_func,
         )
         if entry.status == "conflict":
-            index.save(config.index_path)
+            index.save(index_path)
             continue
-        index.save(config.index_path)
+        index.save(index_path)
 
         if visual_kind(path) is None:
             entry.status = "unsupported"
             entry.source = None
             entry.error = "File is not a PDF or supported image."
             stats.unsupported += 1
-            index.save(config.index_path)
+            index.save(index_path)
             print_func(f"unsupported: {entry.current_path}")
             continue
 
@@ -161,7 +210,7 @@ def _run_auto(
             entry.source = "ai"
             entry.error = f"Could not create preview: {exc}"
             stats.manual_required += 1
-            index.save(config.index_path)
+            index.save(index_path)
             print_func(f"manual required: {entry.current_path} preview failed: {exc}")
             continue
 
@@ -207,7 +256,7 @@ def _run_auto(
                 )
                 continue
 
-            result = _rename_entry(config.folder, entry, suggestion, source="ai")
+            result = _rename_entry(folder, entry, suggestion, source="ai")
             if result == "renamed":
                 stats.renamed += 1
                 print_func(f"renamed to: {entry.current_path}")
@@ -222,11 +271,13 @@ def _run_auto(
             stats.manual_required += 1
             print_func(f"manual required: {entry.current_path} {entry.error}")
 
-        index.save(config.index_path)
+        index.save(index_path)
 
 
 def _run_manual(
     config: AppConfig,
+    folder: Path,
+    index_path: Path,
     index: IndexDocument,
     stats: RunStats,
     *,
@@ -253,24 +304,24 @@ def _run_manual(
             continue
 
         print_func(f"working on file: {entry.current_path}")
-        path = config.folder / entry.current_path
+        path = folder / entry.current_path
         if not path.exists():
             _mark_error(entry, "Current file no longer exists.")
             stats.errors += 1
-            index.save(config.index_path)
+            index.save(index_path)
             print_func(f"error: {entry.current_path} current file no longer exists")
             continue
 
         path = _ensure_pdf_extension_for_extensionless_file(
-            config.folder,
+            folder,
             entry,
             stats,
             print_func=print_func,
         )
         if entry.status == "conflict":
-            index.save(config.index_path)
+            index.save(index_path)
             continue
-        index.save(config.index_path)
+        index.save(index_path)
 
         if visual_kind(path) is not None:
             try:
@@ -298,16 +349,16 @@ def _run_manual(
                 print_func(f"invalid: {validation.error}")
                 continue
 
-            result = _rename_entry(config.folder, entry, value, source="manual")
+            result = _rename_entry(folder, entry, value, source="manual")
             if result == "renamed":
                 stats.renamed += 1
                 print_func(f"renamed to: {entry.current_path}")
-                index.save(config.index_path)
+                index.save(index_path)
                 break
             elif result == "conflict":
                 stats.conflicts += 1
                 print_func(f"conflict: {entry.error}")
-                index.save(config.index_path)
+                index.save(index_path)
                 continue
 
 

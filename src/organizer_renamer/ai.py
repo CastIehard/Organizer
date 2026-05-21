@@ -141,7 +141,7 @@ Required output:
 - Return only the filename stem, with no extension.
 - Format: {filename_format}
 - Concrete format: YYYY-MM-DD - Title
-- Title must be 1-50 characters.
+- Title must be 1-100 characters.
 - Title may contain only ASCII letters, digits, and single spaces.
 - Do not use punctuation, umlauts, slashes, colons, quotes, markdown, or comments.
 - If no clear date or useful title can be inferred, return exactly MANUAL_REQUIRED.

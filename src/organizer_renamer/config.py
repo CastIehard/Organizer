@@ -16,6 +16,7 @@ such as names, tax labels, vendors, products, invoice types, or object names."""
 @dataclass(frozen=True)
 class AppConfig:
     folder: Path
+    extra_folders: tuple[Path, ...] = ()
     mode: str = "auto"
     model: str = DEFAULT_MODEL
     api_base_url: str | None = None
@@ -32,6 +33,13 @@ class AppConfig:
     def index_path(self) -> Path:
         return self.folder / self.index_name
 
+    @property
+    def target_folders(self) -> tuple[Path, ...]:
+        return (self.folder, *self.extra_folders)
+
+    def exclude_paths_for(self, folder: Path) -> tuple[Path, ...]:
+        return tuple(_resolve_exclude_path(folder, path) for path in self.exclude_paths)
+
 
 def load_config(config_path: Path) -> AppConfig:
     try:
@@ -46,10 +54,9 @@ def load_config(config_path: Path) -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError("Config must be a YAML mapping.")
 
-    if "folder" not in raw:
-        raise ValueError("Config is missing required key: folder")
+    folders = _load_folders(config_path.parent, raw)
+    folder = folders[0]
 
-    folder = _resolve_config_path(config_path.parent, Path(str(raw["folder"])))
     mode = str(raw.get("mode", "auto")).lower()
     if mode not in {"auto", "manual"}:
         raise ValueError("Config key 'mode' must be either 'auto' or 'manual'.")
@@ -63,12 +70,12 @@ def load_config(config_path: Path) -> AppConfig:
         raise ValueError("Config key 'attempts' must be greater than 0.")
 
     exclude_paths = tuple(
-        _resolve_exclude_path(config_path.parent, folder, Path(str(path)))
-        for path in raw.get("exclude_paths", [])
+        Path(str(path)).expanduser() for path in raw.get("exclude_paths", [])
     )
 
     return AppConfig(
         folder=folder,
+        extra_folders=folders[1:],
         mode=mode,
         model=str(raw.get("model", DEFAULT_MODEL)),
         api_base_url=_optional_str(raw.get("api_base_url")),
@@ -90,7 +97,27 @@ def _resolve_config_path(base: Path, path: Path) -> Path:
     return path.resolve(strict=False)
 
 
-def _resolve_exclude_path(config_dir: Path, folder: Path, path: Path) -> Path:
+def _load_folders(config_dir: Path, raw: dict[object, object]) -> tuple[Path, ...]:
+    folder_values: list[object] = []
+    if "folder" in raw:
+        folder_values.append(raw["folder"])
+
+    if "folders" in raw:
+        folders_value = raw["folders"]
+        if not isinstance(folders_value, list):
+            raise ValueError("Config key 'folders' must be a list.")
+        folder_values.extend(folders_value)
+
+    if not folder_values:
+        raise ValueError("Config is missing required key: folder or folders")
+
+    return tuple(
+        _resolve_config_path(config_dir, Path(str(folder_value)))
+        for folder_value in folder_values
+    )
+
+
+def _resolve_exclude_path(folder: Path, path: Path) -> Path:
     path = path.expanduser()
     if path.is_absolute():
         return path.resolve(strict=False)

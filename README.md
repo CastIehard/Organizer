@@ -22,6 +22,14 @@ Copy and edit the example config:
 cp config.example.yaml config.yaml
 ```
 
+Use `folders` to process multiple target folders sequentially:
+
+```yaml
+folders:
+  - /path/to/folder-a
+  - /path/to/folder-b
+```
+
 Run automatic mode:
 
 ```bash

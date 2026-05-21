@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from organizer_renamer.validation import validate_filename_stem
+from organizer_renamer.validation import MAX_TITLE_LENGTH, validate_filename_stem
 
 
 def test_accepts_valid_filename_stem() -> None:
@@ -26,7 +26,7 @@ def test_rejects_umlauts_punctuation_and_extensions() -> None:
 
 
 def test_rejects_long_title() -> None:
-    value = "2026-01-12 - " + ("A" * 51)
+    value = "2026-01-12 - " + ("A" * (MAX_TITLE_LENGTH + 1))
 
     assert not validate_filename_stem(value).ok
 
