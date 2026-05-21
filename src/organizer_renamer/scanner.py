@@ -5,6 +5,14 @@ import shutil
 
 
 TEMP_SUFFIXES = (".tmp", ".part", ".crdownload", ".download")
+SYSTEM_METADATA_NAMES = {
+    ".ds_store",
+    ".localized",
+    "desktop.ini",
+    "thumbs.db",
+    "ehthumbs.db",
+}
+APPLE_ICON_NAME = "Icon\r"
 
 
 def ensure_backup(folder: Path) -> Path:
@@ -56,11 +64,33 @@ def _is_excluded(
     if path.name.endswith(TEMP_SUFFIXES):
         return True
 
+    if is_system_metadata_file(path):
+        return True
+
     for excluded in exclude_paths:
         if path == excluded or _is_relative_to(path, excluded):
             return True
 
     return not _is_relative_to(path, folder)
+
+
+def is_system_metadata_file(path: Path) -> bool:
+    name = path.name
+    candidates = [name]
+    if name.lower().endswith(".pdf"):
+        candidates.append(name[:-4])
+
+    for candidate in candidates:
+        if candidate == APPLE_ICON_NAME:
+            return True
+
+        if candidate.startswith("._"):
+            return True
+
+        if candidate.lower() in SYSTEM_METADATA_NAMES:
+            return True
+
+    return False
 
 
 def _is_relative_to(path: Path, base: Path) -> bool:

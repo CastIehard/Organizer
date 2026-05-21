@@ -11,7 +11,7 @@ from .config import AppConfig
 from .index import IndexDocument, IndexEntry
 from .manual import open_with_system_viewer
 from .preview import make_preview, visual_kind
-from .scanner import ensure_backup, scan_files
+from .scanner import ensure_backup, is_system_metadata_file, scan_files
 from .validation import MANUAL_REQUIRED, validate_filename_stem
 
 
@@ -183,6 +183,15 @@ def _run_auto(
             print_func(f"error: {entry.current_path} current file no longer exists")
             continue
 
+        if is_system_metadata_file(path):
+            entry.status = "skipped"
+            entry.source = None
+            entry.error = "System metadata file."
+            stats.skipped += 1
+            index.save(index_path)
+            print_func(f"skipping system metadata file: {entry.current_path}")
+            continue
+
         path = _ensure_pdf_extension_for_extensionless_file(
             folder,
             entry,
@@ -310,6 +319,15 @@ def _run_manual(
             stats.errors += 1
             index.save(index_path)
             print_func(f"error: {entry.current_path} current file no longer exists")
+            continue
+
+        if is_system_metadata_file(path):
+            entry.status = "skipped"
+            entry.source = None
+            entry.error = "System metadata file."
+            stats.skipped += 1
+            index.save(index_path)
+            print_func(f"skipping system metadata file: {entry.current_path}")
             continue
 
         path = _ensure_pdf_extension_for_extensionless_file(
