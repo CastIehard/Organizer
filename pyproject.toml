@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "organizer-renamer"
+version = "0.1.0"
+description = "Rename PDFs and images with a local LM Studio vision-language model."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "lmstudio>=1.1.0",
+  "PyYAML>=6.0",
+  "Pillow>=10.0",
+  "PyMuPDF>=1.23",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+organizer-renamer = "organizer_renamer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

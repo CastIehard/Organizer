@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import tempfile
+from typing import Callable, Protocol
+
+from .ai import LmStudioRenamer
+from .config import AppConfig
+from .index import IndexDocument, IndexEntry
+from .manual import open_with_system_viewer
+from .preview import make_preview, visual_kind
+from .scanner import ensure_backup, scan_files
+from .validation import MANUAL_REQUIRED, validate_filename_stem
+
+
+InputFunc = Callable[[str], str]
+PrintFunc = Callable[[str], None]
+OpenPreviewFunc = Callable[[Path], None]
+
+
+class RenamerClient(Protocol):
+    def suggest(
+        self,
+        *,
+        preview_path: Path,
+        entry: IndexEntry,
+        last_error: str | None = None,
+    ) -> str:
+        ...
+
+
+@dataclass
+class RunStats:
+    indexed: int = 0
+    renamed: int = 0
+    manual_required: int = 0
+    unsupported: int = 0
+    conflicts: int = 0
+    skipped: int = 0
+    errors: int = 0
+
+
+def run(
+    config: AppConfig,
+    *,
+    config_path: Path,
+    ai_client: RenamerClient | None = None,
+    input_func: InputFunc = input,
+    print_func: PrintFunc = print,
+    open_preview_func: OpenPreviewFunc = open_with_system_viewer,
+) -> RunStats:
+    if not config.folder.is_dir():
+        raise ValueError(f"Configured folder does not exist: {config.folder}")
+
+    ensure_backup(config.folder)
+
+    index = IndexDocument.load(config.index_path, config.folder)
+    scanned = scan_files(
+        config.folder,
+        index_path=config.index_path,
+        config_path=config_path,
+        exclude_paths=config.exclude_paths,
+    )
+    stats = RunStats(indexed=index.append_new_files(scanned))
+    index.save(config.index_path)
+
+    with tempfile.TemporaryDirectory(prefix="organizer-renamer-") as preview_dir:
+        preview_root = Path(preview_dir)
+        if config.mode == "manual":
+            _run_manual(
+                config,
+                index,
+                stats,
+                preview_root=preview_root,
+                input_func=input_func,
+                print_func=print_func,
+                open_preview_func=open_preview_func,
+            )
+        else:
+            _run_auto(
+                config,
+                index,
+                stats,
+                preview_root=preview_root,
+                ai_client=ai_client
+                or LmStudioRenamer(
+                    config.model,
+                    config.prompt,
+                    config.filename_format,
+                    api_base_url=config.api_base_url,
+                    temperature=config.temperature,
+                    enable_thinking=config.enable_thinking,
+                ),
+                print_func=print_func,
+            )
+        index.save(config.index_path)
+
+    return stats
+
+
+def _run_auto(
+    config: AppConfig,
+    index: IndexDocument,
+    stats: RunStats,
+    *,
+    preview_root: Path,
+    ai_client: RenamerClient,
+    print_func: PrintFunc,
+) -> None:
+    for entry in index.entries:
+        if entry.status != "pending":
+            stats.skipped += 1
+            continue
+
+        path = config.folder / entry.current_path
+        if not path.exists():
+            _mark_error(entry, "Current file no longer exists.")
+            stats.errors += 1
+            index.save(config.index_path)
+            continue
+
+        if visual_kind(path) is None:
+            entry.status = "unsupported"
+            entry.source = None
+            entry.error = "File is not a PDF or supported image."
+            stats.unsupported += 1
+            index.save(config.index_path)
+            print_func(f"unsupported: {entry.current_path}")
+            continue
+
+        try:
+            preview_path = make_preview(path, preview_root, config.max_image_size)
+        except Exception as exc:  # pragma: no cover - depends on corrupt inputs
+            entry.status = "manual_required"
+            entry.source = "ai"
+            entry.error = f"Could not create preview: {exc}"
+            stats.manual_required += 1
+            index.save(config.index_path)
+            continue
+
+        last_error: str | None = None
+        for attempt in range(1, config.attempts + 1):
+            entry.attempts = attempt
+            try:
+                suggestion = ai_client.suggest(
+                    preview_path=preview_path,
+                    entry=entry,
+                    last_error=last_error,
+                )
+            except Exception as exc:  # pragma: no cover - concrete clients vary
+                entry.status = "manual_required"
+                entry.source = "ai"
+                entry.error = f"AI request failed: {exc}"
+                stats.manual_required += 1
+                break
+
+            suggestion = suggestion.strip()
+
+            if suggestion == MANUAL_REQUIRED:
+                entry.status = "manual_required"
+                entry.source = "ai"
+                entry.error = "Model returned MANUAL_REQUIRED."
+                stats.manual_required += 1
+                break
+
+            validation = validate_filename_stem(suggestion)
+            if not validation.ok:
+                last_error = validation.error
+                entry.error = validation.error
+                continue
+
+            result = _rename_entry(config.folder, entry, suggestion, source="ai")
+            if result == "renamed":
+                stats.renamed += 1
+            elif result == "conflict":
+                stats.conflicts += 1
+            break
+        else:
+            entry.status = "manual_required"
+            entry.source = "ai"
+            entry.error = last_error or "Model did not return a valid name."
+            stats.manual_required += 1
+
+        index.save(config.index_path)
+
+
+def _run_manual(
+    config: AppConfig,
+    index: IndexDocument,
+    stats: RunStats,
+    *,
+    preview_root: Path,
+    input_func: InputFunc,
+    print_func: PrintFunc,
+    open_preview_func: OpenPreviewFunc,
+) -> None:
+    eligible_statuses = {
+        "pending",
+        "manual_required",
+        "conflict",
+        "unsupported",
+        "error",
+    }
+    for entry in index.entries:
+        if entry.status not in eligible_statuses:
+            stats.skipped += 1
+            continue
+
+        path = config.folder / entry.current_path
+        if not path.exists():
+            _mark_error(entry, "Current file no longer exists.")
+            stats.errors += 1
+            index.save(config.index_path)
+            continue
+
+        if visual_kind(path) is not None:
+            try:
+                preview_path = make_preview(path, preview_root, config.max_image_size)
+                open_preview_func(preview_path)
+            except Exception as exc:  # pragma: no cover - depends on corrupt inputs
+                print_func(f"preview failed for {entry.current_path}: {exc}")
+
+        print_func(f"manual: {entry.current_path}")
+        while True:
+            value = input_func(
+                "Enter new name stem (YYYY-MM-DD - Title), blank to skip, q to quit: "
+            ).strip()
+            if not value:
+                stats.skipped += 1
+                break
+            if value.lower() == "q":
+                return
+
+            validation = validate_filename_stem(value)
+            if not validation.ok:
+                print_func(f"invalid: {validation.error}")
+                continue
+
+            result = _rename_entry(config.folder, entry, value, source="manual")
+            if result == "renamed":
+                stats.renamed += 1
+                index.save(config.index_path)
+                break
+            elif result == "conflict":
+                stats.conflicts += 1
+                print_func(f"conflict: {entry.error}")
+                index.save(config.index_path)
+                continue
+
+
+def _rename_entry(folder: Path, entry: IndexEntry, stem: str, *, source: str) -> str:
+    current_path = folder / entry.current_path
+    target_path = current_path.with_name(f"{stem}{current_path.suffix}")
+
+    if target_path != current_path and target_path.exists():
+        entry.status = "conflict"
+        entry.source = source
+        entry.new_name = target_path.name
+        entry.error = f"Target already exists: {target_path.name}"
+        return "conflict"
+
+    if target_path != current_path:
+        current_path.rename(target_path)
+
+    entry.status = "renamed"
+    entry.source = source
+    entry.current_path = target_path.relative_to(folder).as_posix()
+    entry.new_name = target_path.name
+    entry.error = None
+    return "renamed"
+
+
+def _mark_error(entry: IndexEntry, error: str) -> None:
+    entry.status = "error"
+    entry.error = error

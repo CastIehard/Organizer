@@ -1,1 +1,45 @@
 # Organizer
+
+Python CLI for renaming PDFs and image files with a local LM Studio
+vision-language model. The app creates a backup before renaming, keeps a JSON
+index for resumable runs, and supports a manual mode for files the model cannot
+name safely.
+
+## Setup
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
+
+Copy and edit the example config:
+
+```bash
+cp config.example.yaml config.yaml
+```
+
+Run automatic mode:
+
+```bash
+organizer-renamer --config config.yaml
+```
+
+LM Studio must be running with a vision-language model available, for example
+`google/gemma-4-e4b`. The configured `folder` must already exist; the app will
+not create it silently.
+
+Use `mode: manual` in the YAML config to manually process files that are
+unsupported, conflicted, or marked `manual_required`.
+
+The JSON index is stored in the target folder as
+`.organizer-renamer-index.json`.
+
+Valid filename stems use:
+
+```text
+YYYY-MM-DD - Title
+```
+
+The app preserves the original extension. The title may contain only ASCII
+letters, digits, and single spaces.
