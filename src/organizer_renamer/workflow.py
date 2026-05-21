@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import builtins
 from pathlib import Path
 import tempfile
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol, TypeVar
 
 from .ai import LmStudioRenamer
 from .config import AppConfig
@@ -17,6 +18,7 @@ from .validation import MANUAL_REQUIRED, validate_filename_stem
 InputFunc = Callable[[str], str]
 PrintFunc = Callable[[str], None]
 OpenPreviewFunc = Callable[[Path], None]
+T = TypeVar("T")
 
 
 class RenamerClient(Protocol):
@@ -49,6 +51,7 @@ def run(
     input_func: InputFunc = input,
     print_func: PrintFunc = print,
     open_preview_func: OpenPreviewFunc = open_with_system_viewer,
+    show_progress: bool = True,
 ) -> RunStats:
     if not config.folder.is_dir():
         raise ValueError(f"Configured folder does not exist: {config.folder}")
@@ -64,6 +67,8 @@ def run(
     )
     stats = RunStats(indexed=index.append_new_files(scanned))
     index.save(config.index_path)
+    status_func = _status_writer(print_func, show_progress)
+    status_func(f"indexed new files: {stats.indexed}")
 
     with tempfile.TemporaryDirectory(prefix="organizer-renamer-") as preview_dir:
         preview_root = Path(preview_dir)
@@ -74,8 +79,9 @@ def run(
                 stats,
                 preview_root=preview_root,
                 input_func=input_func,
-                print_func=print_func,
+                print_func=status_func,
                 open_preview_func=open_preview_func,
+                show_progress=show_progress,
             )
         else:
             _run_auto(
@@ -92,7 +98,8 @@ def run(
                     temperature=config.temperature,
                     enable_thinking=config.enable_thinking,
                 ),
-                print_func=print_func,
+                print_func=status_func,
+                show_progress=show_progress,
             )
         index.save(config.index_path)
 
@@ -107,18 +114,36 @@ def _run_auto(
     preview_root: Path,
     ai_client: RenamerClient,
     print_func: PrintFunc,
+    show_progress: bool,
 ) -> None:
-    for entry in index.entries:
+    for entry in _progress(index.entries, enabled=show_progress, description="Files"):
         if entry.status != "pending":
             stats.skipped += 1
+            print_func(
+                f"skipping already indexed file: {entry.current_path} "
+                f"status={entry.status}"
+            )
             continue
 
+        print_func(f"working on file: {entry.current_path}")
         path = config.folder / entry.current_path
         if not path.exists():
             _mark_error(entry, "Current file no longer exists.")
             stats.errors += 1
             index.save(config.index_path)
+            print_func(f"error: {entry.current_path} current file no longer exists")
             continue
+
+        path = _ensure_pdf_extension_for_extensionless_file(
+            config.folder,
+            entry,
+            stats,
+            print_func=print_func,
+        )
+        if entry.status == "conflict":
+            index.save(config.index_path)
+            continue
+        index.save(config.index_path)
 
         if visual_kind(path) is None:
             entry.status = "unsupported"
@@ -137,11 +162,16 @@ def _run_auto(
             entry.error = f"Could not create preview: {exc}"
             stats.manual_required += 1
             index.save(config.index_path)
+            print_func(f"manual required: {entry.current_path} preview failed: {exc}")
             continue
 
         last_error: str | None = None
         for attempt in range(1, config.attempts + 1):
             entry.attempts = attempt
+            print_func(
+                f"calling ai for file: {entry.current_path} "
+                f"attempt {attempt}/{config.attempts}"
+            )
             try:
                 suggestion = ai_client.suggest(
                     preview_path=preview_path,
@@ -153,34 +183,44 @@ def _run_auto(
                 entry.source = "ai"
                 entry.error = f"AI request failed: {exc}"
                 stats.manual_required += 1
+                print_func(f"manual required: {entry.current_path} ai failed: {exc}")
                 break
 
             suggestion = suggestion.strip()
+            print_func(f"ai output for file: {entry.current_path} -> {suggestion}")
 
             if suggestion == MANUAL_REQUIRED:
                 entry.status = "manual_required"
                 entry.source = "ai"
                 entry.error = "Model returned MANUAL_REQUIRED."
                 stats.manual_required += 1
+                print_func(f"manual required: {entry.current_path}")
                 break
 
             validation = validate_filename_stem(suggestion)
             if not validation.ok:
                 last_error = validation.error
                 entry.error = validation.error
+                print_func(
+                    f"invalid ai output for file: {entry.current_path}: "
+                    f"{validation.error}"
+                )
                 continue
 
             result = _rename_entry(config.folder, entry, suggestion, source="ai")
             if result == "renamed":
                 stats.renamed += 1
+                print_func(f"renamed to: {entry.current_path}")
             elif result == "conflict":
                 stats.conflicts += 1
+                print_func(f"conflict: {entry.current_path} -> {entry.new_name}")
             break
         else:
             entry.status = "manual_required"
             entry.source = "ai"
             entry.error = last_error or "Model did not return a valid name."
             stats.manual_required += 1
+            print_func(f"manual required: {entry.current_path} {entry.error}")
 
         index.save(config.index_path)
 
@@ -194,6 +234,7 @@ def _run_manual(
     input_func: InputFunc,
     print_func: PrintFunc,
     open_preview_func: OpenPreviewFunc,
+    show_progress: bool,
 ) -> None:
     eligible_statuses = {
         "pending",
@@ -202,22 +243,40 @@ def _run_manual(
         "unsupported",
         "error",
     }
-    for entry in index.entries:
+    for entry in _progress(index.entries, enabled=show_progress, description="Files"):
         if entry.status not in eligible_statuses:
             stats.skipped += 1
+            print_func(
+                f"skipping already indexed file: {entry.current_path} "
+                f"status={entry.status}"
+            )
             continue
 
+        print_func(f"working on file: {entry.current_path}")
         path = config.folder / entry.current_path
         if not path.exists():
             _mark_error(entry, "Current file no longer exists.")
             stats.errors += 1
             index.save(config.index_path)
+            print_func(f"error: {entry.current_path} current file no longer exists")
             continue
+
+        path = _ensure_pdf_extension_for_extensionless_file(
+            config.folder,
+            entry,
+            stats,
+            print_func=print_func,
+        )
+        if entry.status == "conflict":
+            index.save(config.index_path)
+            continue
+        index.save(config.index_path)
 
         if visual_kind(path) is not None:
             try:
                 preview_path = make_preview(path, preview_root, config.max_image_size)
                 open_preview_func(preview_path)
+                print_func(f"opened preview for file: {entry.current_path}")
             except Exception as exc:  # pragma: no cover - depends on corrupt inputs
                 print_func(f"preview failed for {entry.current_path}: {exc}")
 
@@ -228,8 +287,10 @@ def _run_manual(
             ).strip()
             if not value:
                 stats.skipped += 1
+                print_func(f"skipped: {entry.current_path}")
                 break
             if value.lower() == "q":
+                print_func("manual run stopped by user")
                 return
 
             validation = validate_filename_stem(value)
@@ -240,6 +301,7 @@ def _run_manual(
             result = _rename_entry(config.folder, entry, value, source="manual")
             if result == "renamed":
                 stats.renamed += 1
+                print_func(f"renamed to: {entry.current_path}")
                 index.save(config.index_path)
                 break
             elif result == "conflict":
@@ -271,6 +333,75 @@ def _rename_entry(folder: Path, entry: IndexEntry, stem: str, *, source: str) ->
     return "renamed"
 
 
+def _ensure_pdf_extension_for_extensionless_file(
+    folder: Path,
+    entry: IndexEntry,
+    stats: RunStats,
+    *,
+    print_func: PrintFunc,
+) -> Path:
+    current_path = folder / entry.current_path
+    if current_path.suffix:
+        return current_path
+
+    target_path = current_path.with_name(f"{current_path.name}.pdf")
+    if target_path.exists():
+        entry.status = "conflict"
+        entry.source = "extension"
+        entry.new_name = target_path.name
+        entry.error = f"Target already exists: {target_path.name}"
+        stats.conflicts += 1
+        print_func(
+            f"conflict adding pdf extension: "
+            f"{entry.current_path} -> {target_path.name}"
+        )
+        return current_path
+
+    current_path.rename(target_path)
+    old_relative_path = entry.current_path
+    entry.current_path = target_path.relative_to(folder).as_posix()
+    print_func(f"added pdf extension: {old_relative_path} -> {entry.current_path}")
+    return target_path
+
+
 def _mark_error(entry: IndexEntry, error: str) -> None:
     entry.status = "error"
     entry.error = error
+
+
+def _progress(
+    entries: list[T],
+    *,
+    enabled: bool,
+    description: str,
+) -> Iterable[T]:
+    if not enabled:
+        return entries
+
+    try:
+        from tqdm import tqdm
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise RuntimeError("tqdm is required for progress output.") from exc
+
+    return tqdm(
+        entries,
+        desc=description,
+        unit="file",
+        dynamic_ncols=True,
+        bar_format=(
+            "{l_bar}{bar}| {n_fmt}/{total_fmt} files "
+            "[elapsed: {elapsed}, remaining: {remaining}, {rate_fmt}]"
+        ),
+    )
+
+
+def _status_writer(print_func: PrintFunc, show_progress: bool) -> PrintFunc:
+    if not show_progress or print_func is not builtins.print:
+        return print_func
+
+    try:
+        from tqdm import tqdm
+    except ImportError as exc:  # pragma: no cover - dependency guard
+        raise RuntimeError("tqdm is required for progress output.") from exc
+
+    return tqdm.write

@@ -29,6 +29,16 @@ def _write_minimal_jpeg(path: Path) -> None:
     image.save(path, "JPEG")
 
 
+def _write_minimal_pdf(path: Path) -> None:
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page(width=200, height=200)
+    page.insert_text((20, 50), "Scanned document")
+    document.save(path)
+    document.close()
+
+
 def test_auto_renames_image_with_mock_ai(tmp_path: Path) -> None:
     pytest = __import__("pytest")
     pytest.importorskip("PIL")
@@ -36,12 +46,14 @@ def test_auto_renames_image_with_mock_ai(tmp_path: Path) -> None:
     folder.mkdir()
     _write_minimal_jpeg(folder / "steuer taro.jpg")
     config = AppConfig(folder=folder, exclude_paths=())
+    messages: list[str] = []
 
     stats = run(
         config,
         config_path=tmp_path / "config.yaml",
         ai_client=FakeAi(["2026-01-12 - Steuer Taro"]),
-        print_func=lambda _: None,
+        print_func=messages.append,
+        show_progress=False,
     )
 
     assert stats.renamed == 1
@@ -49,6 +61,60 @@ def test_auto_renames_image_with_mock_ai(tmp_path: Path) -> None:
     index = IndexDocument.load(config.index_path, folder)
     assert index.entries[0].old_name == "steuer taro.jpg"
     assert index.entries[0].source == "ai"
+    assert "working on file: steuer taro.jpg" in messages
+    assert "renamed to: 2026-01-12 - Steuer Taro.jpg" in messages
+
+
+def test_auto_adds_pdf_extension_to_extensionless_scan(tmp_path: Path) -> None:
+    pytest = __import__("pytest")
+    pytest.importorskip("fitz")
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _write_minimal_pdf(folder / "scan")
+    messages: list[str] = []
+
+    stats = run(
+        AppConfig(folder=folder),
+        config_path=tmp_path / "config.yaml",
+        ai_client=FakeAi(["2026-01-12 - Scanned Document"]),
+        print_func=messages.append,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert stats.renamed == 1
+    assert not (folder / "scan").exists()
+    assert (folder / "2026-01-12 - Scanned Document.pdf").exists()
+    assert index.entries[0].original_path == "scan"
+    assert index.entries[0].current_path == "2026-01-12 - Scanned Document.pdf"
+    assert "added pdf extension: scan -> scan.pdf" in messages
+
+
+def test_auto_marks_conflict_if_extensionless_pdf_target_exists(tmp_path: Path) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "scan").write_text("extensionless", encoding="utf-8")
+    (folder / "scan.pdf").write_text("existing", encoding="utf-8")
+    messages: list[str] = []
+    fake = FakeAi([])
+
+    stats = run(
+        AppConfig(folder=folder, exclude_paths=(folder / "scan.pdf",)),
+        config_path=tmp_path / "config.yaml",
+        ai_client=fake,
+        print_func=messages.append,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert stats.conflicts == 1
+    assert fake.calls == []
+    assert index.entries[0].status == "conflict"
+    assert index.entries[0].current_path == "scan"
+    assert index.entries[0].new_name == "scan.pdf"
+    assert (folder / "scan").read_text(encoding="utf-8") == "extensionless"
+    assert (folder / "scan.pdf").read_text(encoding="utf-8") == "existing"
+    assert "conflict adding pdf extension: scan -> scan.pdf" in messages
 
 
 def test_auto_retries_invalid_output_then_renames(tmp_path: Path) -> None:
@@ -64,6 +130,7 @@ def test_auto_retries_invalid_output_then_renames(tmp_path: Path) -> None:
         config_path=tmp_path / "config.yaml",
         ai_client=fake,
         print_func=lambda _: None,
+        show_progress=False,
     )
 
     assert stats.renamed == 1
@@ -82,6 +149,7 @@ def test_auto_marks_manual_required_after_invalid_attempts(tmp_path: Path) -> No
         config_path=tmp_path / "config.yaml",
         ai_client=FakeAi(["bad", "also bad"]),
         print_func=lambda _: None,
+        show_progress=False,
     )
 
     index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
@@ -102,6 +170,7 @@ def test_auto_marks_manual_required_when_ai_raises(tmp_path: Path) -> None:
         config_path=tmp_path / "config.yaml",
         ai_client=RaisingAi(),
         print_func=lambda _: None,
+        show_progress=False,
     )
 
     index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
@@ -123,6 +192,7 @@ def test_auto_marks_conflict_without_overwriting(tmp_path: Path) -> None:
         config_path=tmp_path / "config.yaml",
         ai_client=FakeAi(["2026-01-12 - Bill Cube"]),
         print_func=lambda _: None,
+        show_progress=False,
     )
 
     index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
@@ -143,6 +213,7 @@ def test_auto_marks_unsupported_non_visual_file(tmp_path: Path) -> None:
         config_path=tmp_path / "config.yaml",
         ai_client=FakeAi([]),
         print_func=lambda _: None,
+        show_progress=False,
     )
 
     index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
@@ -162,6 +233,7 @@ def test_manual_mode_renames_unsupported_file(tmp_path: Path) -> None:
         input_func=lambda _: next(inputs),
         print_func=lambda _: None,
         open_preview_func=lambda _: None,
+        show_progress=False,
     )
 
     assert stats.renamed == 1
@@ -178,4 +250,5 @@ def test_run_requires_existing_folder(tmp_path: Path) -> None:
             config_path=tmp_path / "config.yaml",
             ai_client=FakeAi([]),
             print_func=lambda _: None,
+            show_progress=False,
         )

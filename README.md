@@ -3,7 +3,10 @@
 Python CLI for renaming PDFs and image files with a local LM Studio
 vision-language model. The app creates a backup before renaming, keeps a JSON
 index for resumable runs, and supports a manual mode for files the model cannot
-name safely.
+name safely. Runs show per-file console status messages and a tqdm progress bar
+with an ETA. Files without an extension are treated as Google Drive scan outputs:
+the app first renames them to `.pdf`, updates the JSON index, and then processes
+them as PDFs.
 
 ## Setup
 
