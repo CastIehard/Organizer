@@ -169,18 +169,21 @@ def _run_auto(
         if entry.status != "pending":
             stats.skipped += 1
             print_func(
-                f"skipping already indexed file: {entry.current_path} "
+                f"skipping already indexed file: {_format_entry_path(entry.current_path)} "
                 f"status={entry.status}"
             )
             continue
 
-        print_func(f"working on file: {entry.current_path}")
+        print_func(f"working on file: {_format_entry_path(entry.current_path)}")
         path = folder / entry.current_path
         if not path.exists():
             _mark_error(entry, "Current file no longer exists.")
             stats.errors += 1
             index.save(index_path)
-            print_func(f"error: {entry.current_path} current file no longer exists")
+            print_func(
+                f"error: {_format_entry_path(entry.current_path)} "
+                "current file no longer exists"
+            )
             continue
 
         if is_system_metadata_file(path):
@@ -189,7 +192,18 @@ def _run_auto(
             entry.error = "System metadata file."
             stats.skipped += 1
             index.save(index_path)
-            print_func(f"skipping system metadata file: {entry.current_path}")
+            print_func(
+                f"skipping system metadata file: {_format_entry_path(entry.current_path)}"
+            )
+            continue
+
+        if _is_already_named(path):
+            _mark_skipped(entry, "Already matches filename format.")
+            stats.skipped += 1
+            index.save(index_path)
+            print_func(
+                f"skipping already named file: {_format_entry_path(entry.current_path)}"
+            )
             continue
 
         path = _ensure_pdf_extension_for_extensionless_file(
@@ -203,13 +217,20 @@ def _run_auto(
             continue
         index.save(index_path)
 
+        if not _is_allowed_extension(path, config.file_extensions):
+            _mark_skipped(entry, "File extension is not configured for renaming.")
+            stats.skipped += 1
+            index.save(index_path)
+            print_func(f"skipping file extension: {_format_entry_path(entry.current_path)}")
+            continue
+
         if visual_kind(path) is None:
             entry.status = "unsupported"
             entry.source = None
             entry.error = "File is not a PDF or supported image."
             stats.unsupported += 1
             index.save(index_path)
-            print_func(f"unsupported: {entry.current_path}")
+            print_func(f"unsupported: {_format_entry_path(entry.current_path)}")
             continue
 
         try:
@@ -220,14 +241,17 @@ def _run_auto(
             entry.error = f"Could not create preview: {exc}"
             stats.manual_required += 1
             index.save(index_path)
-            print_func(f"manual required: {entry.current_path} preview failed: {exc}")
+            print_func(
+                f"manual required: {_format_entry_path(entry.current_path)} "
+                f"preview failed: {exc}"
+            )
             continue
 
         last_error: str | None = None
         for attempt in range(1, config.attempts + 1):
             entry.attempts = attempt
             print_func(
-                f"calling ai for file: {entry.current_path} "
+                f"calling ai for file: {_format_entry_path(entry.current_path)} "
                 f"attempt {attempt}/{config.attempts}"
             )
             try:
@@ -241,18 +265,24 @@ def _run_auto(
                 entry.source = "ai"
                 entry.error = f"AI request failed: {exc}"
                 stats.manual_required += 1
-                print_func(f"manual required: {entry.current_path} ai failed: {exc}")
+                print_func(
+                    f"manual required: {_format_entry_path(entry.current_path)} "
+                    f"ai failed: {exc}"
+                )
                 break
 
             suggestion = suggestion.strip()
-            print_func(f"ai output for file: {entry.current_path} -> {suggestion}")
+            print_func(
+                f"ai output for file: {_format_entry_path(entry.current_path)} "
+                f"-> {suggestion}"
+            )
 
             if suggestion == MANUAL_REQUIRED:
                 entry.status = "manual_required"
                 entry.source = "ai"
                 entry.error = "Model returned MANUAL_REQUIRED."
                 stats.manual_required += 1
-                print_func(f"manual required: {entry.current_path}")
+                print_func(f"manual required: {_format_entry_path(entry.current_path)}")
                 break
 
             validation = validate_filename_stem(suggestion)
@@ -260,7 +290,8 @@ def _run_auto(
                 last_error = validation.error
                 entry.error = validation.error
                 print_func(
-                    f"invalid ai output for file: {entry.current_path}: "
+                    f"invalid ai output for file: "
+                    f"{_format_entry_path(entry.current_path)}: "
                     f"{validation.error}"
                 )
                 continue
@@ -268,17 +299,23 @@ def _run_auto(
             result = _rename_entry(folder, entry, suggestion, source="ai")
             if result == "renamed":
                 stats.renamed += 1
-                print_func(f"renamed to: {entry.current_path}")
+                print_func(f"renamed to: {_format_entry_path(entry.current_path)}")
             elif result == "conflict":
                 stats.conflicts += 1
-                print_func(f"conflict: {entry.current_path} -> {entry.new_name}")
+                print_func(
+                    f"conflict: {_format_entry_path(entry.current_path)} "
+                    f"-> {entry.new_name}"
+                )
             break
         else:
             entry.status = "manual_required"
             entry.source = "ai"
             entry.error = last_error or "Model did not return a valid name."
             stats.manual_required += 1
-            print_func(f"manual required: {entry.current_path} {entry.error}")
+            print_func(
+                f"manual required: {_format_entry_path(entry.current_path)} "
+                f"{entry.error}"
+            )
 
         index.save(index_path)
 
@@ -307,18 +344,21 @@ def _run_manual(
         if entry.status not in eligible_statuses:
             stats.skipped += 1
             print_func(
-                f"skipping already indexed file: {entry.current_path} "
+                f"skipping already indexed file: {_format_entry_path(entry.current_path)} "
                 f"status={entry.status}"
             )
             continue
 
-        print_func(f"working on file: {entry.current_path}")
+        print_func(f"working on file: {_format_entry_path(entry.current_path)}")
         path = folder / entry.current_path
         if not path.exists():
             _mark_error(entry, "Current file no longer exists.")
             stats.errors += 1
             index.save(index_path)
-            print_func(f"error: {entry.current_path} current file no longer exists")
+            print_func(
+                f"error: {_format_entry_path(entry.current_path)} "
+                "current file no longer exists"
+            )
             continue
 
         if is_system_metadata_file(path):
@@ -327,7 +367,18 @@ def _run_manual(
             entry.error = "System metadata file."
             stats.skipped += 1
             index.save(index_path)
-            print_func(f"skipping system metadata file: {entry.current_path}")
+            print_func(
+                f"skipping system metadata file: {_format_entry_path(entry.current_path)}"
+            )
+            continue
+
+        if _is_already_named(path):
+            _mark_skipped(entry, "Already matches filename format.")
+            stats.skipped += 1
+            index.save(index_path)
+            print_func(
+                f"skipping already named file: {_format_entry_path(entry.current_path)}"
+            )
             continue
 
         path = _ensure_pdf_extension_for_extensionless_file(
@@ -341,26 +392,34 @@ def _run_manual(
             continue
         index.save(index_path)
 
+        if not _is_allowed_extension(path, config.file_extensions):
+            _mark_skipped(entry, "File extension is not configured for renaming.")
+            stats.skipped += 1
+            index.save(index_path)
+            print_func(f"skipping file extension: {_format_entry_path(entry.current_path)}")
+            continue
+
         if visual_kind(path) is not None:
             try:
                 preview_path = make_preview(path, preview_root, config.max_image_size)
                 open_preview_func(preview_path)
-                print_func(f"opened preview for file: {entry.current_path}")
+                print_func(
+                    f"opened preview for file: {_format_entry_path(entry.current_path)}"
+                )
             except Exception as exc:  # pragma: no cover - depends on corrupt inputs
-                print_func(f"preview failed for {entry.current_path}: {exc}")
+                print_func(
+                    f"preview failed for {_format_entry_path(entry.current_path)}: {exc}"
+                )
 
-        print_func(f"manual: {entry.current_path}")
+        print_func(f"manual: {_format_entry_path(entry.current_path)}")
         while True:
             value = input_func(
-                "Enter new name stem (YYYY-MM-DD - Title), blank to skip, q to quit: "
+                "Enter new name stem (YYYY-MM-DD - Title), or press Enter to skip: "
             ).strip()
             if not value:
                 stats.skipped += 1
-                print_func(f"skipped: {entry.current_path}")
+                print_func(f"skipped: {_format_entry_path(entry.current_path)}")
                 break
-            if value.lower() == "q":
-                print_func("manual run stopped by user")
-                return
 
             validation = validate_filename_stem(value)
             if not validation.ok:
@@ -370,7 +429,7 @@ def _run_manual(
             result = _rename_entry(folder, entry, value, source="manual")
             if result == "renamed":
                 stats.renamed += 1
-                print_func(f"renamed to: {entry.current_path}")
+                print_func(f"renamed to: {_format_entry_path(entry.current_path)}")
                 index.save(index_path)
                 break
             elif result == "conflict":
@@ -422,20 +481,45 @@ def _ensure_pdf_extension_for_extensionless_file(
         stats.conflicts += 1
         print_func(
             f"conflict adding pdf extension: "
-            f"{entry.current_path} -> {target_path.name}"
+            f"{_format_entry_path(entry.current_path)} -> {target_path.name}"
         )
         return current_path
 
     current_path.rename(target_path)
     old_relative_path = entry.current_path
     entry.current_path = target_path.relative_to(folder).as_posix()
-    print_func(f"added pdf extension: {old_relative_path} -> {entry.current_path}")
+    print_func(
+        f"added pdf extension: "
+        f"{_format_entry_path(old_relative_path)} -> {_format_entry_path(entry.current_path)}"
+    )
     return target_path
 
 
 def _mark_error(entry: IndexEntry, error: str) -> None:
     entry.status = "error"
     entry.error = error
+
+
+def _mark_skipped(entry: IndexEntry, reason: str) -> None:
+    entry.status = "skipped"
+    entry.source = None
+    entry.error = reason
+
+
+def _is_already_named(path: Path) -> bool:
+    return validate_filename_stem(path.stem).ok
+
+
+def _is_allowed_extension(path: Path, allowed_extensions: tuple[str, ...]) -> bool:
+    return path.suffix.lower() in allowed_extensions
+
+
+def _format_entry_path(relative_path: str) -> str:
+    path = Path(relative_path)
+    parent = path.parent.as_posix()
+    if parent == ".":
+        return path.name
+    return f"{path.name} (folder: {parent})"
 
 
 def _progress(

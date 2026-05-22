@@ -30,6 +30,13 @@ folders:
   - /path/to/folder-b
 ```
 
+By default only `.pdf` files are renamed. Add extensions explicitly if needed:
+
+```yaml
+file_extensions:
+  - .pdf
+```
+
 Run automatic mode:
 
 ```bash
@@ -42,6 +49,7 @@ not create it silently.
 
 Use `mode: manual` in the YAML config to manually process files that are
 unsupported, conflicted, or marked `manual_required`.
+In manual mode, press Enter on an empty input to skip the current file.
 
 The JSON index is stored in the target folder as
 `.organizer-renamer-index.json`.
@@ -52,5 +60,6 @@ Valid filename stems use:
 YYYY-MM-DD - Title
 ```
 
-The app preserves the original extension. The title may contain only ASCII
+The app preserves the original extension. Files already named in this format
+are always skipped, including in manual mode. The title may contain only ASCII
 letters, digits, and single spaces.

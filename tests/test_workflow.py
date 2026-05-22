@@ -45,7 +45,7 @@ def test_auto_renames_image_with_mock_ai(tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()
     _write_minimal_jpeg(folder / "steuer taro.jpg")
-    config = AppConfig(folder=folder, exclude_paths=())
+    config = AppConfig(folder=folder, file_extensions=(".jpg",), exclude_paths=())
     messages: list[str] = []
 
     stats = run(
@@ -126,7 +126,7 @@ def test_auto_retries_invalid_output_then_renames(tmp_path: Path) -> None:
     fake = FakeAi(["bad name", "2026-01-12 - Bill Cube"])
 
     stats = run(
-        AppConfig(folder=folder, attempts=3),
+        AppConfig(folder=folder, file_extensions=(".jpg",), attempts=3),
         config_path=tmp_path / "config.yaml",
         ai_client=fake,
         print_func=lambda _: None,
@@ -145,7 +145,7 @@ def test_auto_marks_manual_required_after_invalid_attempts(tmp_path: Path) -> No
     _write_minimal_jpeg(folder / "bill.jpg")
 
     stats = run(
-        AppConfig(folder=folder, attempts=2),
+        AppConfig(folder=folder, file_extensions=(".jpg",), attempts=2),
         config_path=tmp_path / "config.yaml",
         ai_client=FakeAi(["bad", "also bad"]),
         print_func=lambda _: None,
@@ -166,7 +166,7 @@ def test_auto_marks_manual_required_when_ai_raises(tmp_path: Path) -> None:
     _write_minimal_jpeg(folder / "bill.jpg")
 
     stats = run(
-        AppConfig(folder=folder),
+        AppConfig(folder=folder, file_extensions=(".jpg",)),
         config_path=tmp_path / "config.yaml",
         ai_client=RaisingAi(),
         print_func=lambda _: None,
@@ -188,7 +188,7 @@ def test_auto_marks_conflict_without_overwriting(tmp_path: Path) -> None:
     (folder / "2026-01-12 - Bill Cube.jpg").write_text("existing", encoding="utf-8")
 
     stats = run(
-        AppConfig(folder=folder),
+        AppConfig(folder=folder, file_extensions=(".jpg",)),
         config_path=tmp_path / "config.yaml",
         ai_client=FakeAi(["2026-01-12 - Bill Cube"]),
         print_func=lambda _: None,
@@ -203,22 +203,47 @@ def test_auto_marks_conflict_without_overwriting(tmp_path: Path) -> None:
     assert (folder / "2026-01-12 - Bill Cube.jpg").read_text(encoding="utf-8") == "existing"
 
 
-def test_auto_marks_unsupported_non_visual_file(tmp_path: Path) -> None:
+def test_auto_skips_non_configured_file_extension_by_default(tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()
     (folder / "notes.txt").write_text("hello", encoding="utf-8")
+    fake = FakeAi([])
 
     stats = run(
         AppConfig(folder=folder),
         config_path=tmp_path / "config.yaml",
-        ai_client=FakeAi([]),
+        ai_client=fake,
         print_func=lambda _: None,
         show_progress=False,
     )
 
     index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
-    assert stats.unsupported == 1
-    assert index.entries[0].status == "unsupported"
+    assert stats.skipped == 1
+    assert fake.calls == []
+    assert index.entries[0].status == "skipped"
+    assert index.entries[0].error == "File extension is not configured for renaming."
+
+
+def test_auto_skips_already_formatted_file(tmp_path: Path) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _write_minimal_pdf(folder / "2026-01-12 - Bill Cube.pdf")
+    fake = FakeAi([])
+
+    stats = run(
+        AppConfig(folder=folder),
+        config_path=tmp_path / "config.yaml",
+        ai_client=fake,
+        print_func=lambda _: None,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert stats.skipped == 1
+    assert fake.calls == []
+    assert index.entries[0].status == "skipped"
+    assert index.entries[0].current_path == "2026-01-12 - Bill Cube.pdf"
+    assert index.entries[0].error == "Already matches filename format."
 
 
 def test_auto_processes_multiple_folders_sequentially(tmp_path: Path) -> None:
@@ -239,7 +264,7 @@ def test_auto_processes_multiple_folders_sequentially(tmp_path: Path) -> None:
     )
 
     assert stats.indexed == 2
-    assert stats.unsupported == 2
+    assert stats.skipped == 2
     assert (folder_a / ".organizer-renamer-index.json").exists()
     assert (folder_b / ".organizer-renamer-index.json").exists()
     assert f"working on folder: {folder_a}" in messages
@@ -253,7 +278,7 @@ def test_manual_mode_renames_unsupported_file(tmp_path: Path) -> None:
     inputs = iter(["2026-01-12 - Notes Taro"])
 
     stats = run(
-        AppConfig(folder=folder, mode="manual"),
+        AppConfig(folder=folder, mode="manual", file_extensions=(".txt",)),
         config_path=tmp_path / "config.yaml",
         input_func=lambda _: next(inputs),
         print_func=lambda _: None,
@@ -263,6 +288,56 @@ def test_manual_mode_renames_unsupported_file(tmp_path: Path) -> None:
 
     assert stats.renamed == 1
     assert (folder / "2026-01-12 - Notes Taro.txt").exists()
+
+
+def test_manual_mode_skips_already_formatted_file(tmp_path: Path) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _write_minimal_pdf(folder / "2026-01-12 - Bill Cube.pdf")
+    inputs = iter(["2026-01-13 - Different Name"])
+
+    stats = run(
+        AppConfig(folder=folder, mode="manual"),
+        config_path=tmp_path / "config.yaml",
+        input_func=lambda _: next(inputs),
+        print_func=lambda _: None,
+        open_preview_func=lambda _: None,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert stats.skipped == 1
+    assert index.entries[0].status == "skipped"
+    assert (folder / "2026-01-12 - Bill Cube.pdf").exists()
+
+
+def test_manual_output_labels_subfolder_separately_and_enter_skips(
+    tmp_path: Path,
+) -> None:
+    pytest = __import__("pytest")
+    pytest.importorskip("fitz")
+    folder = tmp_path / "docs"
+    subfolder = folder / "Raimund Huber"
+    subfolder.mkdir(parents=True)
+    _write_minimal_pdf(subfolder / "20240930 Meldebestätigung Landau.pdf")
+    inputs = iter([""])
+    messages: list[str] = []
+
+    stats = run(
+        AppConfig(folder=folder, mode="manual"),
+        config_path=tmp_path / "config.yaml",
+        input_func=lambda prompt: next(inputs),
+        print_func=messages.append,
+        open_preview_func=lambda _: None,
+        show_progress=False,
+    )
+
+    display = "20240930 Meldebestätigung Landau.pdf (folder: Raimund Huber)"
+    assert stats.skipped == 1
+    assert f"working on file: {display}" in messages
+    assert f"manual: {display}" in messages
+    assert f"skipped: {display}" in messages
+    assert all("Raimund Huber/" not in message for message in messages)
 
 
 def test_run_requires_existing_folder(tmp_path: Path) -> None:

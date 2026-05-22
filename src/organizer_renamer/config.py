@@ -7,6 +7,7 @@ from pathlib import Path
 DEFAULT_MODEL = "google/gemma-4-e4b"
 DEFAULT_FORMAT = "YYYY-MM-DD - <Title>"
 DEFAULT_INDEX_NAME = ".organizer-renamer-index.json"
+DEFAULT_FILE_EXTENSIONS = (".pdf",)
 DEFAULT_PROMPT = """You are a careful document naming assistant.
 Inspect the provided image and create a concise filename stem.
 Prefer meaningful hints from the original filename when they look intentional,
@@ -24,6 +25,7 @@ class AppConfig:
     enable_thinking: bool = True
     prompt: str = DEFAULT_PROMPT
     filename_format: str = DEFAULT_FORMAT
+    file_extensions: tuple[str, ...] = DEFAULT_FILE_EXTENSIONS
     exclude_paths: tuple[Path, ...] = ()
     max_image_size: int = 500
     attempts: int = 3
@@ -83,6 +85,7 @@ def load_config(config_path: Path) -> AppConfig:
         enable_thinking=bool(raw.get("enable_thinking", True)),
         prompt=str(raw.get("prompt", DEFAULT_PROMPT)),
         filename_format=str(raw.get("filename_format", DEFAULT_FORMAT)),
+        file_extensions=_load_file_extensions(raw),
         exclude_paths=exclude_paths,
         max_image_size=max_image_size,
         attempts=attempts,
@@ -115,6 +118,33 @@ def _load_folders(config_dir: Path, raw: dict[object, object]) -> tuple[Path, ..
         _resolve_config_path(config_dir, Path(str(folder_value)))
         for folder_value in folder_values
     )
+
+
+def _load_file_extensions(raw: dict[object, object]) -> tuple[str, ...]:
+    raw_value = raw.get(
+        "file_extensions",
+        raw.get("file_endings", DEFAULT_FILE_EXTENSIONS),
+    )
+    if isinstance(raw_value, str):
+        values = [raw_value]
+    elif isinstance(raw_value, (list, tuple)):
+        values = [str(value) for value in raw_value]
+    else:
+        raise ValueError("Config key 'file_extensions' must be a string or list.")
+
+    normalized: list[str] = []
+    for value in values:
+        extension = value.strip().lower()
+        if not extension:
+            continue
+        if not extension.startswith("."):
+            extension = f".{extension}"
+        normalized.append(extension)
+
+    if not normalized:
+        raise ValueError("Config key 'file_extensions' must contain at least one extension.")
+
+    return tuple(dict.fromkeys(normalized))
 
 
 def _resolve_exclude_path(folder: Path, path: Path) -> Path:

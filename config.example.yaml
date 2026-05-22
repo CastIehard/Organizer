@@ -1,0 +1,20 @@
+folders:
+  - ./documents
+  - ./more-documents
+mode: auto
+model: google/gemma-4-e4b
+api_base_url: http://127.0.0.1:1234/v1
+temperature: 0.2
+enable_thinking: true
+filename_format: "YYYY-MM-DD - <Title>"
+file_extensions:
+  - .pdf
+max_image_size: 500
+attempts: 3
+exclude_paths:
+  - Temp
+prompt: |
+  You are a careful document naming assistant.
+  Inspect the provided image and create a concise filename stem.
+  Prefer meaningful hints from the original filename when they look intentional,
+  such as names, tax labels, vendors, products, invoice types, or object names.
