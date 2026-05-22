@@ -90,6 +90,25 @@ def test_auto_adds_pdf_extension_to_extensionless_scan(tmp_path: Path) -> None:
     assert "added pdf extension: scan -> scan.pdf" in messages
 
 
+def test_auto_normalizes_german_umlauts_from_ai_output(tmp_path: Path) -> None:
+    pytest = __import__("pytest")
+    pytest.importorskip("fitz")
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _write_minimal_pdf(folder / "rechnung.pdf")
+
+    stats = run(
+        AppConfig(folder=folder),
+        config_path=tmp_path / "config.yaml",
+        ai_client=FakeAi(["2026-01-12 - Rechnung für Weiß"]),
+        print_func=lambda _: None,
+        show_progress=False,
+    )
+
+    assert stats.renamed == 1
+    assert (folder / "2026-01-12 - Rechnung fuer Weiss.pdf").exists()
+
+
 def test_auto_marks_conflict_if_extensionless_pdf_target_exists(tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()
@@ -156,6 +175,53 @@ def test_auto_marks_manual_required_after_invalid_attempts(tmp_path: Path) -> No
     assert stats.manual_required == 1
     assert index.entries[0].status == "manual_required"
     assert (folder / "bill.jpg").exists()
+
+
+def test_auto_reruns_manual_required_pdfs_only_when_enabled(tmp_path: Path) -> None:
+    pytest = __import__("pytest")
+    pytest.importorskip("fitz")
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _write_minimal_pdf(folder / "bill.pdf")
+
+    first_stats = run(
+        AppConfig(folder=folder, attempts=1),
+        config_path=tmp_path / "config.yaml",
+        ai_client=FakeAi(["bad"]),
+        print_func=lambda _: None,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert first_stats.manual_required == 1
+    assert index.entries[0].status == "manual_required"
+
+    no_rerun_ai = FakeAi([])
+    second_stats = run(
+        AppConfig(folder=folder),
+        config_path=tmp_path / "config.yaml",
+        ai_client=no_rerun_ai,
+        print_func=lambda _: None,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert second_stats.skipped == 1
+    assert no_rerun_ai.calls == []
+    assert index.entries[0].status == "manual_required"
+
+    rerun_stats = run(
+        AppConfig(folder=folder, rerun_failed=True),
+        config_path=tmp_path / "config.yaml",
+        ai_client=FakeAi(["2026-01-12 - Bill Cube"]),
+        print_func=lambda _: None,
+        show_progress=False,
+    )
+
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert rerun_stats.renamed == 1
+    assert index.entries[0].status == "renamed"
+    assert (folder / "2026-01-12 - Bill Cube.pdf").exists()
 
 
 def test_auto_marks_manual_required_when_ai_raises(tmp_path: Path) -> None:
@@ -275,7 +341,7 @@ def test_manual_mode_renames_unsupported_file(tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()
     (folder / "notes.txt").write_text("hello", encoding="utf-8")
-    inputs = iter(["2026-01-12 - Notes Taro"])
+    inputs = iter(["2026-01-12 - Notizen für Täß"])
 
     stats = run(
         AppConfig(folder=folder, mode="manual", file_extensions=(".txt",)),
@@ -287,7 +353,7 @@ def test_manual_mode_renames_unsupported_file(tmp_path: Path) -> None:
     )
 
     assert stats.renamed == 1
-    assert (folder / "2026-01-12 - Notes Taro.txt").exists()
+    assert (folder / "2026-01-12 - Notizen fuer Taess.txt").exists()
 
 
 def test_manual_mode_skips_already_formatted_file(tmp_path: Path) -> None:
@@ -334,10 +400,29 @@ def test_manual_output_labels_subfolder_separately_and_enter_skips(
 
     display = "20240930 Meldebestätigung Landau.pdf (folder: Raimund Huber)"
     assert stats.skipped == 1
+    index = IndexDocument.load(folder / ".organizer-renamer-index.json", folder)
+    assert index.entries[0].status == "finished"
+    assert index.entries[0].source == "manual"
+    assert index.entries[0].new_name == "20240930 Meldebestätigung Landau.pdf"
     assert f"working on file: {display}" in messages
     assert f"manual: {display}" in messages
     assert f"skipped: {display}" in messages
     assert all("Raimund Huber/" not in message for message in messages)
+
+    second_messages: list[str] = []
+    second_stats = run(
+        AppConfig(folder=folder, mode="manual"),
+        config_path=tmp_path / "config.yaml",
+        input_func=lambda prompt: (_ for _ in ()).throw(
+            AssertionError(f"unexpected input prompt: {prompt}")
+        ),
+        print_func=second_messages.append,
+        open_preview_func=lambda _: None,
+        show_progress=False,
+    )
+
+    assert second_stats.skipped == 1
+    assert f"skipping already indexed file: {display} status=finished" in second_messages
 
 
 def test_run_requires_existing_folder(tmp_path: Path) -> None:

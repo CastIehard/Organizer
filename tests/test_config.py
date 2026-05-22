@@ -16,6 +16,7 @@ mode: manual
 api_base_url: http://127.0.0.1:1234/v1
 temperature: 0.2
 enable_thinking: true
+rerun_failed: true
 file_extensions:
   - pdf
   - .JPG
@@ -33,6 +34,8 @@ exclude_paths:
     assert config.api_base_url == "http://127.0.0.1:1234/v1"
     assert config.temperature == 0.2
     assert config.enable_thinking is True
+    assert config.rerun_failed is True
+    assert config.max_image_size == 1000
     assert config.file_extensions == (".pdf", ".jpg")
     assert config.exclude_paths_for(config.folder) == (tmp_path / "docs" / "Temp",)
 

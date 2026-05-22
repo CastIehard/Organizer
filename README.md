@@ -37,6 +37,10 @@ file_extensions:
   - .pdf
 ```
 
+Set `rerun_failed: true` to retry PDF entries already marked
+`manual_required` in the JSON index. Entries skipped by pressing Enter in manual
+mode are marked `finished` and are not retried.
+
 Run automatic mode:
 
 ```bash
@@ -49,7 +53,8 @@ not create it silently.
 
 Use `mode: manual` in the YAML config to manually process files that are
 unsupported, conflicted, or marked `manual_required`.
-In manual mode, press Enter on an empty input to skip the current file.
+In manual mode, press Enter on an empty input to skip the current file and mark
+it as `finished` in the JSON index.
 
 The JSON index is stored in the target folder as
 `.organizer-renamer-index.json`.
@@ -62,4 +67,6 @@ YYYY-MM-DD - Title
 
 The app preserves the original extension. Files already named in this format
 are always skipped, including in manual mode. The title may contain only ASCII
-letters, digits, and single spaces.
+letters, digits, and single spaces. German umlauts in model or manual output
+are converted before validation, for example `ä` to `ae`, `ö` to `oe`, `ü` to
+`ue`, and `ß` to `ss`.

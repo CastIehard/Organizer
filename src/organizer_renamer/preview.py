@@ -26,7 +26,7 @@ def visual_kind(path: Path) -> str | None:
     return None
 
 
-def make_preview(path: Path, output_dir: Path, max_size: int = 500) -> Path:
+def make_preview(path: Path, output_dir: Path, max_size: int = 1000) -> Path:
     kind = visual_kind(path)
     if kind == "pdf":
         return _make_pdf_preview(path, output_dir, max_size)

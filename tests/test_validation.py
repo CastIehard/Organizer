@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from organizer_renamer.validation import MAX_TITLE_LENGTH, validate_filename_stem
+from organizer_renamer.validation import (
+    MAX_TITLE_LENGTH,
+    normalize_filename_stem,
+    validate_filename_stem,
+)
 
 
 def test_accepts_valid_filename_stem() -> None:
@@ -23,6 +27,13 @@ def test_rejects_umlauts_punctuation_and_extensions() -> None:
         "2026-01-12 - Steuer für Taro",
     ]:
         assert not validate_filename_stem(value).ok
+
+
+def test_normalizes_german_umlauts_before_validation() -> None:
+    value = normalize_filename_stem("2026-01-12 - Steuer für Täß")
+
+    assert value == "2026-01-12 - Steuer fuer Taess"
+    assert validate_filename_stem(value).ok
 
 
 def test_rejects_long_title() -> None:

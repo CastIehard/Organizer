@@ -26,8 +26,9 @@ class AppConfig:
     prompt: str = DEFAULT_PROMPT
     filename_format: str = DEFAULT_FORMAT
     file_extensions: tuple[str, ...] = DEFAULT_FILE_EXTENSIONS
+    rerun_failed: bool = False
     exclude_paths: tuple[Path, ...] = ()
-    max_image_size: int = 500
+    max_image_size: int = 1000
     attempts: int = 3
     index_name: str = DEFAULT_INDEX_NAME
 
@@ -63,7 +64,7 @@ def load_config(config_path: Path) -> AppConfig:
     if mode not in {"auto", "manual"}:
         raise ValueError("Config key 'mode' must be either 'auto' or 'manual'.")
 
-    max_image_size = int(raw.get("max_image_size", 500))
+    max_image_size = int(raw.get("max_image_size", 1000))
     if max_image_size < 1:
         raise ValueError("Config key 'max_image_size' must be greater than 0.")
 
@@ -86,6 +87,7 @@ def load_config(config_path: Path) -> AppConfig:
         prompt=str(raw.get("prompt", DEFAULT_PROMPT)),
         filename_format=str(raw.get("filename_format", DEFAULT_FORMAT)),
         file_extensions=_load_file_extensions(raw),
+        rerun_failed=_load_bool(raw.get("rerun_failed", False)),
         exclude_paths=exclude_paths,
         max_image_size=max_image_size,
         attempts=attempts,
@@ -163,3 +165,15 @@ def _optional_str(value: object) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _load_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"true", "yes", "1", "on"}:
+            return True
+        if normalized in {"false", "no", "0", "off"}:
+            return False
+    return bool(value)

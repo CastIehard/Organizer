@@ -12,7 +12,11 @@ from .index import IndexDocument, IndexEntry
 from .manual import open_with_system_viewer
 from .preview import make_preview, visual_kind
 from .scanner import ensure_backup, is_system_metadata_file, scan_files
-from .validation import MANUAL_REQUIRED, validate_filename_stem
+from .validation import (
+    MANUAL_REQUIRED,
+    normalize_filename_stem,
+    validate_filename_stem,
+)
 
 
 InputFunc = Callable[[str], str]
@@ -166,7 +170,7 @@ def _run_auto(
     show_progress: bool,
 ) -> None:
     for entry in _progress(index.entries, enabled=show_progress, description="Files"):
-        if entry.status != "pending":
+        if not _should_auto_process_entry(config, entry):
             stats.skipped += 1
             print_func(
                 f"skipping already indexed file: {_format_entry_path(entry.current_path)} "
@@ -271,7 +275,7 @@ def _run_auto(
                 )
                 break
 
-            suggestion = suggestion.strip()
+            suggestion = normalize_filename_stem(suggestion.strip())
             print_func(
                 f"ai output for file: {_format_entry_path(entry.current_path)} "
                 f"-> {suggestion}"
@@ -417,9 +421,12 @@ def _run_manual(
                 "Enter new name stem (YYYY-MM-DD - Title), or press Enter to skip: "
             ).strip()
             if not value:
+                _mark_finished(entry, source="manual")
                 stats.skipped += 1
+                index.save(index_path)
                 print_func(f"skipped: {_format_entry_path(entry.current_path)}")
                 break
+            value = normalize_filename_stem(value)
 
             validation = validate_filename_stem(value)
             if not validation.ok:
@@ -504,6 +511,23 @@ def _mark_skipped(entry: IndexEntry, reason: str) -> None:
     entry.status = "skipped"
     entry.source = None
     entry.error = reason
+
+
+def _should_auto_process_entry(config: AppConfig, entry: IndexEntry) -> bool:
+    if entry.status == "pending":
+        return True
+
+    if not config.rerun_failed or entry.status != "manual_required":
+        return False
+
+    return Path(entry.current_path).suffix.lower() == ".pdf"
+
+
+def _mark_finished(entry: IndexEntry, *, source: str) -> None:
+    entry.status = "finished"
+    entry.source = source
+    entry.new_name = Path(entry.current_path).name
+    entry.error = None
 
 
 def _is_already_named(path: Path) -> bool:

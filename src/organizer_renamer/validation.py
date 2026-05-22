@@ -9,6 +9,18 @@ MANUAL_REQUIRED = "MANUAL_REQUIRED"
 STEM_PATTERN = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) - (.+)$")
 TITLE_PATTERN = re.compile(r"^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$")
 MAX_TITLE_LENGTH = 100
+GERMAN_ASCII_REPLACEMENTS = str.maketrans(
+    {
+        "ä": "ae",
+        "ö": "oe",
+        "ü": "ue",
+        "Ä": "Ae",
+        "Ö": "Oe",
+        "Ü": "Ue",
+        "ß": "ss",
+        "ẞ": "SS",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -51,8 +63,12 @@ def validate_filename_stem(stem: str) -> ValidationResult:
     return ValidationResult(True)
 
 
+def normalize_filename_stem(stem: str) -> str:
+    return stem.translate(GERMAN_ASCII_REPLACEMENTS)
+
+
 def normalize_model_output(output: object) -> str:
     text = str(output).strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"', "`"}:
         text = text[1:-1].strip()
-    return text
+    return normalize_filename_stem(text)
